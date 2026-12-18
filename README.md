@@ -1,5 +1,9 @@
 # llama.cpp
 
+> **Fork note:** this repository is a fork of [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) with a mainline Rocket NPU backend for Rockchip RK3588 / RK3588S.
+>
+> The backend requires a mainline kernel with the in-tree `rocket` DRM-accel driver and `/dev/accel/accel0`. Build with `-DLLAMA_ROCKET=ON`. The vendor RKNPU2 backend is removed. See [docs/rocket.md](docs/rocket.md) for requirements, usage and benchmarks.
+
 ![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
 
 <div align="center">
@@ -76,6 +80,7 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 #### Development
 
 - [How to build](docs/build.md)
+- [Rockchip NPU (mainline rocket driver)](docs/rocket.md)
 - [Running on Docker](docs/docker.md)
 - [Build on Android](docs/android.md)
 - [Multi-GPU usage](docs/multi-gpu.md)

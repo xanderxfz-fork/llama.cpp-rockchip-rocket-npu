@@ -145,6 +145,13 @@ option(LLAMA_TESTS_INSTALL "llama: install tests" ON)
 option(LLAMA_OPENSSL    "llama: use openssl to support HTTPS" ON)
 option(LLAMA_SUBPROCESS "llama-common: use subprocess, required by server tools and server router mode" ${LLAMA_SUBPROCESS_DEFAULT})
 option(LLAMA_LLGUIDANCE "llama-common: include LLGuidance library for structured output in common utils" OFF)
+option(LLAMA_ROCKET     "llama: use Rockchip NPU via mainline rocket stack" OFF)
+
+if (LLAMA_RKNPU2 OR GGML_RKNPU2)
+    message(FATAL_ERROR
+        "LLAMA_RKNPU2 / GGML_RKNPU2 were removed with the vendor rknpu driver backend. "
+        "Use -DLLAMA_ROCKET=ON for the mainline rocket driver, or drop the option to build without NPU.")
+endif()
 
 
 # Required for relocatable CMake package
@@ -198,6 +205,10 @@ llama_option_depr(WARNING     LLAMA_CURL)
 
 include("cmake/license.cmake")
 license_add_file("llama.cpp" "LICENSE")
+
+if (LLAMA_ROCKET)
+    set(GGML_ROCKET ON)
+endif()
 
 #
 # compile options
