@@ -94,6 +94,10 @@
 #include "ggml-et.h"
 #endif
 
+#ifdef GGML_USE_ROCKET
+#include "ggml-rocket.h"
+#endif
+
 namespace fs = std::filesystem;
 
 static std::string path_str(const fs::path & path) {
@@ -177,6 +181,9 @@ struct ggml_backend_registry {
 #endif
 #ifdef GGML_USE_CPU
         register_backend(ggml_backend_cpu_reg());
+#endif
+#ifdef GGML_USE_ROCKET
+        register_backend(ggml_backend_rocket_reg());
 #endif
     }
 
@@ -583,6 +590,7 @@ void ggml_backend_load_all_from_path(const char * dir_path) {
 #endif
 
     ggml_backend_load_best("blas",     silent, dir_path);
+    ggml_backend_load_best("rocket",   silent, dir_path);  // Rockchip NPU via mainline rocket driver
     ggml_backend_load_best("zendnn",   silent, dir_path);  // AMD ZenDNN backend
     ggml_backend_load_best("zdnn",     silent, dir_path);  // IBM zDNN backend
     ggml_backend_load_best("cann",     silent, dir_path);
