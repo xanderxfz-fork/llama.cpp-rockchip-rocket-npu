@@ -158,6 +158,12 @@ For a quantized GGUF, disable llama.cpp's CPU weight repack with `--repack 0` (`
 `-nr` / `--no-repack` (`llama-cli`, `llama-server`). With repacking on, quantized weights stay in a
 CPU-only `CPU_REPACK` buffer and ggml's scheduler will not offload those ops to Rocket.
 
+> **Important:** repacking is enabled by default. If it is left on for a quantized model, Rocket is
+> never engaged: no NPU prefill is submitted, `llama-bench` / `llama-server` run at CPU-repack
+> speed only, and the NPU devfreq stays at its minimum frequency. For router presets put
+> `no-repack = true` under `[*]` and restart the service — `--no-repack` passed only to the router
+> process is not forwarded to the spawned model child.
+
 Models can be a local GGUF passed with `-m /path/model.gguf`, or fetched from Hugging Face by
 replacing `-m ...` with `-hf <user>/<model>:<quant>`. For Hugging Face, point `HF_HOME`,
 `HF_HUB_CACHE` and `XDG_CACHE_HOME` at a directory with enough free space.
@@ -234,13 +240,58 @@ Notes:
 - **Prefill only.** `ROCKET_MIN_M` defaults to 24 rows (and `ROCKET_MIN_M_QUANT` to 48, or 96 for
   repacked weights), so decode steps and very short prompts intentionally stay on the CPU. Use
   `-p 512` or larger when benchmarking NPU prefill. Decode throughput is CPU-bound and follows the
-  model's quantization and the board's memory bandwidth.
+  model's quantization and the board's memory bandwidth. Monitoring tools will therefore show the
+  NPU idle during token generation even when offload is working correctly.
 - **RAM.** Quantized weights are streamed and dequantized per micro-batch by default, using no RAM
   beyond the mapped GGUF. `ROCKET_QUANT_RESIDENT=auto` or an MB budget keeps an fp16 copy of weights
   in NPU buffers and speeds up prefill, at the cost of roughly 2.4-2.8x the `Q4_K_M` file size in
   RAM. On a shared 8 GiB board, prefer an explicit MB budget or leave it off.
 - Pin the NPU devfreq governor for steadier numbers if desired:
   `echo performance | sudo tee /sys/class/devfreq/*npu*/governor`.
+
+## Verify NPU offload and monitor activity
+
+The mainline `rocket` driver has no vendor debugfs load or version interface
+(`/sys/kernel/debug/rknpu/` is absent). It still exposes the NPU devfreq node, so offload can be
+checked through the spawned process arguments, throughput, and devfreq frequency/transition data.
+
+1. Confirm the server child has `--no-repack`:
+
+   ```sh
+   pgrep -af 'llama-server.*--port'
+   ```
+
+   Router-spawned children get this flag only when `no-repack = true` is present under `[*]` in the
+   preset and the service/router was restarted.
+
+2. Watch the NPU devfreq while sending a prompt long enough to prefill (for example 2000–3000
+   tokens):
+
+   ```sh
+   watch -n 0.5 'cat /sys/class/devfreq/fdab0000.npu/cur_freq; tail -1 /sys/class/devfreq/fdab0000.npu/trans_stat'
+   ```
+
+   With Rocket offload working, `cur_freq` rises from 200 MHz through the available OPP steps (up to
+   1000 MHz on RK3588S) and `Total transition` increases; it returns to 200 MHz when the device is
+   idle again. The node name may differ on other SoCs — match `/sys/class/devfreq/*npu*`. With
+   repacking left on, frequency never leaves the idle step and no transitions are recorded because
+   the NPU is never used.
+
+3. Compare against a forced CPU fallback:
+
+   ```sh
+   ./build-rocket/bin/llama-bench -m model-Q8_0.gguf -p 512 -n 0 -r 3 --repack 0
+   ROCKET_MIN_M=999999 ./build-rocket/bin/llama-bench \
+       -m model-Q8_0.gguf -p 512 -n 0 -r 3 --repack 0
+   ```
+
+   The first command should be substantially faster. Add `ROCKET_MM_PROFILE=1 ROCKET_LOG_STDERR=1`
+   for a per-phase timing breakdown of which matmuls were sent to the NPU.
+
+4. Monitoring with rktop: because `rocket` exports no busy-time counter, rktop estimates NPU load
+   from devfreq `trans_stat` residency. Expect 0% at 200 MHz while idle and during decode, with
+   non-zero history and higher frequencies during prefill. A flat 0% / 200 MHz graph during a long
+   prompt means the work stayed on the CPU — check `--no-repack` first.
 
 ## Environment variables
 
@@ -282,6 +333,17 @@ Conditions: FriendlyElec NanoPi R6S (RK3588S), kernel `7.3.8-edge-rockchip64`, D
 A short greedy completion (`--temp 0 --seed 1`) produced identical text on Rocket and CPU.
 Generation speed was ~3.4-3.6 t/s on both, as expected since decode stays on the CPU.
 
+Server validation on the same board (`LFM3-1.7B Q8_0`, 3000-token prompt, router-spawned
+`llama-server`):
+
+| Configuration | Prefill | NPU devfreq | Notes |
+| --- | ---: | --- | --- |
+| Preset without `no-repack` (default repack) | 50–76 t/s | stays at 200 MHz, no new transitions | CPU `CPU_REPACK` only; NPU not engaged |
+| `no-repack = true` under `[*]` | 93–96 t/s | scales through 200–1000 MHz, transitions increase | Rocket prefill offload active |
+
+The corresponding `pp512` `llama-bench` runs measured ~94 t/s with `--repack 0` versus ~25 t/s
+with `ROCKET_MIN_M=999999 --repack 0` on the same unit.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -293,7 +355,10 @@ Generation speed was ~3.4-3.6 t/s on both, as expected since decode stays on the
 | Ops still run on CPU | quantized model repacked, prompt too short, or `ROCKET_MIN_M` too high | pass `--repack 0` / `-nr`; use `-p 512`+; inspect with `ROCKET_MM_PROFILE=1 ROCKET_LOG_STDERR=1` |
 | `Permission denied` opening `/dev/accel/accel0` | user not in the node's group | add user to the owning group (e.g. `render`) and re-login, or run with `sudo -E` |
 | `ROCKET` route not used despite large prompt | CPU repack is enabled for quantized weights | `--repack 0` for `llama-bench`, `-nr` for `llama-cli`/`llama-server` |
+| `llama-server` child args lack `--no-repack` | `no-repack = true` missing from preset `[*]`, or service not restarted | add it under `[*]` in the preset, restart the service/router, verify with `pgrep -af 'llama-server.*--port'` |
 | Router-spawned server still repacks | `no-repack` set only on router, not in preset | add `no-repack = true` under `[*]` in the preset and restart the router |
+| NPU panel in rktop stays 0% / 200 MHz while chatting | decode (`M = 1`) is intentionally CPU-only; NPU is used only for prefill | expected; verify with a long prompt/prefill (`-p 512`+), and check `--no-repack` if prefill also shows no activity |
+| NPU frequency stays at 200 MHz during prefill | repack still enabled, prompt below offload threshold, or throughput too brief for `simple_ondemand` to step | confirm child args and `trans_stat`; try `llama-bench -p 512 -r 3 --repack 0` or a 2000+ token prompt |
 | `Text file busy` copying into `/opt/llama.cpp/bin` | old service still running | stop `llama-server`, stage in a new directory, and swap it in |
 | Deployed binaries fail to find `libggml-rocket.so` | RUNPATH still points at the build directory | rebuild with `-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='$ORIGIN'` |
 | Out-of-memory or heavy swapping | resident fp16 copy enabled on a shared board | leave `ROCKET_QUANT_RESIDENT` unset or set an MB budget |

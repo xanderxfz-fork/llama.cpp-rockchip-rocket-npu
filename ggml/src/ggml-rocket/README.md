@@ -15,7 +15,10 @@ Vendored from these MIT-licensed upstream projects:
   `12254e48d965abe50b643109f14f9e0f318eeac6`
 
 The backend offloads prefill `MUL_MAT`, `MUL_MAT_ID` and `FLASH_ATTN_EXT` to the NPU via
-`/dev/accel/accel0`; decode and all other ops stay on the CPU backend. Build prerequisites are the
+`/dev/accel/accel0`; decode and all other ops stay on the CPU backend. Quantized GGUFs must disable
+llama.cpp's CPU weight repacking (`--repack 0` / `--no-repack`, or `no-repack = true` under `[*]`
+in server presets) so weights are not kept in a CPU-only `CPU_REPACK` buffer; with repacking enabled
+the scheduler never sends those ops to Rocket. Build prerequisites are the
 mainline `drm/rocket_accel.h` uAPI header, `libdrm` pkg-config metadata, and a C++20 compiler.
 
 Usage, environment variables, and benchmark notes: [docs/rocket.md](../../../docs/rocket.md).
